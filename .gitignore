@@ -4,3 +4,4 @@ dist-e2e
 assets-src
 test-results
 playwright-report
+.wrangler
