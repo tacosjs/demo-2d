@@ -20,7 +20,7 @@ const VOLUME: Partial<Record<SoundName, number>> = { swing: 0.6, shoot: 0.5, pus
 
 export type Track = 'title' | 'temple' | 'dungeon' | 'shop' | 'boss' | 'final';
 /** Evens out the tracks, which are recorded at different loudness. */
-const MUSIC_VOLUME: Record<Track, number> = { title: 0.22, temple: 0.3, dungeon: 0.32, shop: 0.42, boss: 0.5, final: 0.32 };
+const MUSIC_VOLUME: Record<Track, number> = { title: 0.95, temple: 0.3, dungeon: 0.32, shop: 0.42, boss: 0.5, final: 0.32 };
 
 export class Audio {
   muted = false;
