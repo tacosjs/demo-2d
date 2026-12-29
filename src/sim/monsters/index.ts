@@ -20,7 +20,7 @@ export function newMonster(id: number, kind: MonsterKind, at: Vec, temple: numbe
   return {
     id, kind, x: at.x, y: at.y, hw: 5, hh: 5, hp, maxHp: hp, damage: enemyDamage(base.damage, temple),
     facing: 'down', state: 'wait', timer: GRACE_STEPS + (id % 4) * 6, aim: { x: 0, y: 0 },
-    push: { x: 0, y: 0 }, flash: 0, z: 0,
+    push: { x: 0, y: 0 }, flash: 0, z: 0, hard: false, count: 0, stage: 0, strike: null,
   };
 }
 

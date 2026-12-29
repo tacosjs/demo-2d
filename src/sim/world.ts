@@ -1,6 +1,7 @@
 import { heroStats, POWER_IDS, type HeroStats } from '../run/powers';
-import { newRaccoon, stepRaccoon } from './bosses/raccoon';
-import { hitEnemy, hitPlayer, swordDamage } from './combat';
+import { NO_UPGRADES, type Upgrades } from '../run/upgrades';
+import { newBoss, stepBoss } from './bosses';
+import { hitEnemy, hitPlayer, isBoss, swordDamage } from './combat';
 import type { EnemyContext } from './context';
 import type { Enemy } from './entities';
 import {
@@ -15,23 +16,32 @@ import { blocksSolved, canPush, platesCovered } from './puzzles/blocks';
 import { isRaised, otherColour } from './puzzles/crystal';
 import { Rng } from './rng';
 import { boxHitsSolid, clearLine, doorDirAt, isSolid, moveBox, newRoom, resetPuzzle, type RoomState } from './room';
-import type { ActionState, DropKind, GameEvent, GameEventType, PowerId, Temple } from './types';
+import type { ActionState, DropKind, GameEvent, GameEventType, Offer, PowerId, Temple } from './types';
 
 export const TRANSITION_STEPS = 32;
 export const SLIDE_STEPS = 10;
 const LEAN_STEPS = 12;
 const ROLL_SPEED = 2.9;
+/** How long floor spikes stay up. */
+export const HAZARD_STEPS = 18;
 
 export interface WorldOptions {
   powers?: readonly PowerId[];
   coins?: number;
+  upgrades?: Upgrades;
+  /** Starting health in half hearts; full when left out. */
+  hp?: number;
+  /** Goods on the pedestals, when this is a shop. */
+  offers?: readonly Offer[];
 }
 
-/** One temple being played. Advance it with step(); read anything; change nothing from outside. */
+/** One temple or shop being played. Advance it with step(); read anything; change nothing from outside. */
 export class World {
   readonly rooms: RoomState[];
   readonly player: Player;
   readonly powers: PowerId[];
+  readonly upgrades: Upgrades;
+  readonly offers: Offer[];
   readonly opened = new Set<number>();
   room: RoomState;
   phase: 'play' | 'transition' | 'found' | 'dead' | 'won' = 'play';
@@ -40,6 +50,8 @@ export class World {
   found: PowerId | null = null;
   /** What interact would do now, for the on-screen hint. */
   prompt: string | null = null;
+  /** The goods Jim is looking at. */
+  offer: Offer | null = null;
   steps = 0;
   private readonly rng: Rng;
   private events: GameEvent[] = [];
@@ -50,17 +62,21 @@ export class World {
   constructor(readonly temple: Temple, options: WorldOptions = {}) {
     this.rng = new Rng(temple.seed ^ 0x5eed);
     this.powers = [...(options.powers ?? [])];
+    this.upgrades = options.upgrades ?? NO_UPGRADES;
+    this.offers = (options.offers ?? []).map((o) => ({ ...o }));
     this.rooms = temple.rooms.map(newRoom);
     this.room = this.rooms[temple.start];
     this.room.visited = true;
-    this.player = newPlayer({ x: ROOM_W / 2, y: ROOM_H / 2 }, this.stats, options.coins ?? 0);
+    const shop = this.room.def.kind === 'shop';
+    if (shop) this.room.portal = { x: ROOM_W / 2, y: 2.5 * TILE };
+    this.player = newPlayer({ x: ROOM_W / 2, y: shop ? 9 * TILE : ROOM_H / 2 }, this.stats, options.coins ?? 0, options.hp);
   }
 
   get stats(): HeroStats {
-    return heroStats(this.powers);
+    return heroStats(this.powers, this.upgrades);
   }
   get boss(): Enemy | null {
-    return this.room.enemies.find((e) => e.kind === 'raccoon') ?? null;
+    return this.room.enemies.find(isBoss) ?? null;
   }
 
   /** Whether the way through a door is open. Doors start shut until the room is done. */
@@ -104,6 +120,7 @@ export class World {
     this.stepPuzzles();
     this.stepEnemies();
     this.stepProjectiles();
+    this.stepHazards();
     this.stepDrops();
     this.checkDone();
     if (this.player.hp <= 0) {
@@ -111,7 +128,7 @@ export class World {
       this.emit('playerDead', this.player);
       return;
     }
-    if (this.room.portal && overlaps(this.player, { x: ROOM_W / 2, y: ROOM_H / 2, hw: 5, hh: 5 })) {
+    if (this.room.portal && overlaps(this.player, { ...this.room.portal, hw: 5, hh: 5 })) {
       this.phase = 'won';
       this.emit('won', this.player);
       return;
@@ -138,7 +155,7 @@ export class World {
       // Keep facing the same way on diagonals, so the sword does not flicker between directions.
       const f = DELTA[p.facing];
       if (f.x * dir.x + f.y * dir.y < 0.35) p.facing = facingOf(dir, p.facing);
-      const speed = stats.speed * (p.powerUp?.kind === 'speed' ? 1.45 : 1);
+      const speed = stats.speed * (p.powerUps.speed ? 1.45 : 1);
       this.walk(dir, speed);
     } else p.lean = 0;
 
@@ -257,6 +274,9 @@ export class World {
     const chest = room.def.grid[front.r]?.[front.c] === 'T' && !room.chestOpen;
     if (mirror) this.prompt = 'Turn mirror';
     if (chest) this.prompt = 'Open chest';
+    const offer = this.offers.find((o) => o.c === front.c && o.r === front.r) ?? null;
+    this.offer = offer;
+    if (offer) this.prompt = this.refusal(offer) ?? `Buy for ${offer.price}`;
     if (!pressed) return;
     if (mirror) {
       mirror.shape = flip(mirror.shape);
@@ -269,7 +289,29 @@ export class World {
       this.gainPower(this.found);
       this.phase = 'found';
       this.emit('chest', centreOf(front), { what: this.found });
+    } else if (offer) this.buy(offer);
+  }
+
+  /** Why Jim cannot buy this now, or null when he can. */
+  private refusal(offer: Offer): string | null {
+    if (!offer.stock) return 'Sold out';
+    if ((offer.item === 'heartRefill' || offer.item === 'potion') && this.player.hp >= this.stats.maxHp) return 'Health is full';
+    return this.player.coins < offer.price ? `Costs ${offer.price} coins` : null;
+  }
+
+  private buy(offer: Offer): void {
+    const { player: p } = this;
+    const at = centreOf(offer);
+    if (this.refusal(offer)) {
+      this.emit('noCoins', at);
+      return;
     }
+    p.coins -= offer.price;
+    offer.stock--;
+    if (offer.item === 'heartRefill') p.hp = Math.min(this.stats.maxHp, p.hp + 2);
+    else if (offer.item === 'potion') p.hp = this.stats.maxHp;
+    else this.gainPower(offer.item);
+    this.emit('buy', at, { what: offer.item });
   }
 
   private gainPower(id: PowerId): void {
@@ -322,6 +364,7 @@ export class World {
     if (!dir || !door) return;
     const from = this.room;
     from.projectiles = [];
+    from.hazards = [];
     this.room = this.rooms[door.to];
     this.transition = { from, dir, left: TRANSITION_STEPS };
     this.phase = 'transition';
@@ -363,7 +406,7 @@ export class World {
       room.enemies.push(newMonster(this.nextId++, s.kind, centreOf(s), this.temple.number));
     }
     if (room.def.kind === 'boss') {
-      room.enemies.push(newRaccoon(this.nextId++, { x: ROOM_W / 2, y: ROOM_H / 2 }, this.temple.number));
+      room.enemies.push(newBoss(this.temple.guardian, this.nextId++, { x: ROOM_W / 2, y: ROOM_H / 2 }, this.temple.number));
     }
   }
 
@@ -384,6 +427,9 @@ export class World {
       this.room.enemies.push(e);
       return e;
     },
+    hazard: (at, delay, damage) => {
+      this.room.hazards.push({ x: at.x, y: at.y, hw: 8, hh: 7, delay, left: HAZARD_STEPS, damage });
+    },
     emit: (type, at) => this.emit(type, at),
   });
 
@@ -399,14 +445,15 @@ export class World {
         moveBox(e, e.push.x, e.push.y, this.solidForEnemies);
         e.push = { x: e.push.x * 0.78, y: e.push.y * 0.78 };
       }
-      if (e.kind === 'raccoon') stepRaccoon(e, ctx);
+      if (isBoss(e)) stepBoss(e, ctx);
       else if (!shoved) stepMonster(e, ctx);
-      if (e.z <= 6 && overlaps(e, { ...p, hw: 4, hh: 4 })) this.hurtPlayer(e, e.damage);
+      const body = { ...p, hw: 4, hh: 4 };
+      if ((e.z <= 6 && overlaps(e, body)) || (e.strike && overlaps(e.strike, body))) this.hurtPlayer(e, e.damage);
     }
     // Keep monsters from standing inside each other.
     for (const a of room.enemies) {
       for (const b of room.enemies) {
-        if (a.id >= b.id || a.kind === 'raccoon' || b.kind === 'raccoon' || !overlaps(a, b)) continue;
+        if (a.id >= b.id || isBoss(a) || isBoss(b) || !overlaps(a, b)) continue;
         const apart = towards(a, b);
         moveBox(b, apart.x * 0.5, apart.y * 0.5, this.solidForEnemies);
         moveBox(a, -apart.x * 0.5, -apart.y * 0.5, this.solidForEnemies);
@@ -422,11 +469,12 @@ export class World {
   private killEnemy(e: Enemy): void {
     const { room } = this;
     room.enemies = room.enemies.filter((x) => x !== e);
-    if (e.kind === 'raccoon') {
+    if (isBoss(e)) {
       for (const minion of room.enemies) this.emit('enemyDead', minion);
       room.enemies = [];
       room.projectiles = [];
-      room.portal = true;
+      room.hazards = [];
+      room.portal = { x: ROOM_W / 2, y: ROOM_H / 2 };
       this.emit('bossDead', e);
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
@@ -454,7 +502,7 @@ export class World {
       s.x += s.vx;
       s.y += s.vy;
       s.life--;
-      if (overlaps(s, { ...p, hw: 4, hh: 5 }) && !(isInvulnerable(p) && p.powerUp?.kind !== 'shield')) {
+      if (overlaps(s, { ...p, hw: 4, hh: 5 }) && !(isInvulnerable(p) && !p.powerUps.shield)) {
         this.hurtPlayer(s, s.damage);
         return false;
       }
@@ -462,11 +510,24 @@ export class World {
     });
   }
 
+  private stepHazards(): void {
+    const { room, player: p } = this;
+    room.hazards = room.hazards.filter((h) => {
+      if (h.delay > 0) {
+        if (--h.delay === 0) this.emit('spikes', h);
+        return true;
+      }
+      if (overlaps(h, { ...p, hw: 4, hh: 4 })) this.hurtPlayer(h, h.damage);
+      return --h.left > 0;
+    });
+  }
+
   private stepDrops(): void {
     const { room, player: p } = this;
+    const { stats } = this;
     room.drops = room.drops.filter((d) => {
       d.age++;
-      if (d.age < 15 || !overlaps(d, p) || !collect(p, d.kind, this.powers)) return true;
+      if (d.age < 15 || !overlaps(d, p) || !collect(p, d.kind, stats)) return true;
       this.emit('pickup', d, { what: d.kind });
       return false;
     });

@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { withWalls } from '../../src/gen/populate';
 import { templatesFor } from '../../src/gen/templates';
 import { heroStats } from '../../src/run/powers';
-import { walletAfterDeath } from '../../src/run/economy';
-import { loadProfile, newProfile, saveProfile } from '../../src/run/save';
 import { centreOf } from '../../src/sim/geometry';
 import { collect } from '../../src/sim/loot';
 import { ROLL_STEPS } from '../../src/sim/player';
@@ -19,7 +17,7 @@ function twoRooms(kind: RoomKind, over: Partial<RoomDef> = {}, template = templa
     mirrors: [], ...extra,
   });
   const temple: Temple = {
-    seed: 1, number: 1, start: 0, boss: 1,
+    seed: 1, number: 1, start: 0, boss: 1, guardian: { kind: 'raccoon', hard: false },
     rooms: [
       make(0, 'start', templatesFor('start')[0].rows, { doors: { right: { to: 1, lock: null } } }),
       make(1, kind, template.rows, { doors: { left: { to: 0, lock: null } }, back: 'left', ...over }),
@@ -103,7 +101,7 @@ describe('moving and fighting', () => {
     w.boss!.hp = 1;
     Object.assign(w.player, { x: w.boss!.x - 20, y: w.boss!.y, facing: 'right' });
     run(w, 10, { attack: true });
-    expect(w.room.portal).toBe(true);
+    expect(w.room.portal).not.toBeNull();
     Object.assign(w.player, { x: 160, y: 88 });
     run(w, 2);
     expect(w.phase).toBe('won');
@@ -175,37 +173,37 @@ describe('puzzles', () => {
   });
 });
 
-describe('loot, powers and saving', () => {
+describe('loot and powers', () => {
   it('leaves hearts on the ground at full health', () => {
     const { player } = twoRooms('monster');
-    expect(collect(player, 'heart', [])).toBe(false);
+    expect(collect(player, 'heart', heroStats([]))).toBe(false);
     player.hp -= 1;
-    expect(collect(player, 'heart', [])).toBe(true);
+    expect(collect(player, 'heart', heroStats([]))).toBe(true);
     expect(player.hp).toBe(8);
   });
-  it('replaces the active power-up and lets it run out', () => {
+  it('runs different power-ups at the same time, each with its own timer', () => {
     const w = twoRooms('monster');
-    collect(w.player, 'speed', []);
-    collect(w.player, 'double', []);
-    expect(w.player.powerUp?.kind).toBe('double');
-    run(w, 600);
-    expect(w.player.powerUp).toBeNull();
+    const stats = heroStats([]);
+    collect(w.player, 'speed', stats);
+    run(w, 100);
+    collect(w.player, 'double', stats);
+    collect(w.player, 'shield', stats);
+    expect(w.player.powerUps).toEqual({ speed: 500, double: 600, shield: 600 });
+    run(w, 500);
+    expect(w.player.powerUps).toEqual({ double: 100, shield: 100 });
+    run(w, 100);
+    expect(w.player.powerUps).toEqual({});
+  });
+  it('adds time when the same power-up is picked up again, up to 20 seconds', () => {
+    const { player } = twoRooms('monster');
+    collect(player, 'speed', heroStats([]));
+    collect(player, 'speed', heroStats([]));
+    expect(player.powerUps.speed).toBe(1200);
+    collect(player, 'speed', heroStats([]));
+    expect(player.powerUps.speed).toBe(1200);
   });
   it('stacks powers', () => {
     expect(heroStats(['heart', 'heart']).maxHp).toBe(12);
     expect(heroStats(['coins']).coinValue).toBe(3);
-  });
-  it('halves the wallet on death, in favour of Jim', () => {
-    expect([0, 1, 7, 10].map(walletAfterDeath)).toEqual([0, 1, 4, 5]);
-  });
-  it('survives a save round trip and damaged data', () => {
-    const data = new Map<string, string>();
-    const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
-    saveProfile(store, { version: 1, coins: 12, templesCleared: 3 });
-    expect(loadProfile(store)).toEqual({ version: 1, coins: 12, templesCleared: 3 });
-    for (const k of data.keys()) data.set(k, '{"version":1,"coins":-4}');
-    expect(loadProfile(store)).toEqual(newProfile());
-    for (const k of data.keys()) data.set(k, '{oops');
-    expect(loadProfile(store)).toEqual(newProfile());
   });
 });

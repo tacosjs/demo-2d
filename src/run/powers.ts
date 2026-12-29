@@ -1,4 +1,5 @@
 import type { PowerId } from '../sim/types';
+import { NO_UPGRADES, type Upgrades } from './upgrades';
 
 export interface PowerInfo {
   name: string;
@@ -29,14 +30,14 @@ export interface HeroStats {
   healOnClear: number;
 }
 
-/** Powers stack: holding the same one twice counts twice. */
-export function heroStats(powers: readonly PowerId[]): HeroStats {
+/** Powers stack: holding the same one twice counts twice. Upgrades are smaller and permanent. */
+export function heroStats(powers: readonly PowerId[], upgrades: Upgrades = NO_UPGRADES): HeroStats {
   const n = (id: PowerId) => powers.filter((p) => p === id).length;
   return {
-    maxHp: 8 + 2 * n('heart'),
-    damage: 2 * (1 + 0.35 * n('damage')),
-    speed: 1.35 * (1 + 0.1 * n('speed')),
-    reach: 18 * (1 + 0.2 * n('reach')),
+    maxHp: 8 + 2 * (n('heart') + upgrades.heart),
+    damage: 2 * (1 + 0.35 * n('damage') + 0.1 * upgrades.damage),
+    speed: 1.35 * Math.min(1.6, 1 + 0.1 * n('speed') + 0.04 * upgrades.speed),
+    reach: 18 * Math.min(2, 1 + 0.2 * n('reach')),
     rollCooldown: Math.round(32 * 0.75 ** n('roll')),
     critical: Math.min(0.75, 0.05 + 0.15 * n('critical')),
     coinValue: 2 * (1 + 0.5 * n('coins')),

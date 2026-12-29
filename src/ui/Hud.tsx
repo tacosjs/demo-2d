@@ -7,28 +7,35 @@ export const KEY_NAMES = {
   gamepad: { attack: 'X', roll: 'A', interact: 'B', pause: 'Start', move: 'Stick' },
 } as const;
 
-export function Hud({ state }: { state: Snapshot }) {
-  const hearts = Array.from({ length: state.maxHp / 2 }, (_, i) => state.hp - i * 2);
+export function Hud({ play, device, active }: { play: NonNullable<Snapshot['play']>; device: Snapshot['device']; active: boolean }) {
+  const hearts = Array.from({ length: play.maxHp / 2 }, (_, i) => play.hp - i * 2);
   return (
     <>
       <header className="hud">
-        <div className="hearts" role="img" aria-label={`Health ${state.hp / 2} of ${state.maxHp / 2}`}>
-          {hearts.map((n, i) => <Icon key={i} name={n >= 2 ? 'heartFull' : n === 1 ? 'heartHalf' : 'heartEmpty'} />)}
+        <div className={hearts.length > 5 ? 'hearts many' : 'hearts'} role="img" aria-label={`Health ${play.hp / 2} of ${play.maxHp / 2}`}>
+          {hearts.length > 8 ? <span className="count"><Icon name="heartFull" />{play.hp / 2}/{hearts.length}</span> : hearts.map((n, i) => <Icon key={i} name={n >= 2 ? 'heartFull' : n === 1 ? 'heartHalf' : 'heartEmpty'} />)}
         </div>
-        {state.powerUp && (
-          <span className="count" data-testid="power-up"><Icon name={state.powerUp.kind} label={state.powerUp.kind} />{state.powerUp.seconds}</span>
-        )}
-        <span className="count push"><Icon name="key" label="Keys" /><b data-testid="keys">{state.keys}</b></span>
-        <span className="count"><Icon name="coin" label="Coins" /><b data-testid="coins">{state.coins}</b></span>
-        <Minimap rooms={state.map} />
+        {play.powerUps.map(({ kind, seconds }) => (
+          <span className="count" key={kind} data-testid={`power-up-${kind}`}><Icon name={kind} label={kind} />{seconds}</span>
+        ))}
+        {!play.shop && <span className="count push"><Icon name="key" label="Keys" /><b data-testid="keys">{play.keys}</b></span>}
+        <span className={play.shop ? 'count push' : 'count'}><Icon name="coin" label="Coins" /><b data-testid="coins">{play.coins}</b></span>
+        {play.shop ? <span>Shop</span> : <Minimap rooms={play.map} />}
       </header>
-      {state.prompt && state.screen === 'playing' && (
-        <div className="prompt"><kbd>{KEY_NAMES[state.device].interact}</kbd> {state.prompt}</div>
+      {play.tags.map((tag, i) => (
+        <span key={i} className={tag.affordable ? 'tag' : 'tag dim'}
+          style={{ left: `calc(var(--px) * ${tag.x})`, top: `calc(var(--px) * ${tag.y - 14})` }}>{tag.text}</span>
+      ))}
+      {play.prompt && active && (
+        <div className="prompt">
+          {play.goods && <p>{play.goods.name}: <small>{play.goods.text}</small></p>}
+          <kbd>{KEY_NAMES[device].interact}</kbd> {play.prompt}
+        </div>
       )}
-      {state.bossHp !== null && (
-        <div className="boss-bar" role="img" aria-label={`Giant Raccoon health ${state.bossHp}%`}>
-          <span>Giant Raccoon</span>
-          <i><b style={{ width: `${state.bossHp}%` }} /></i>
+      {play.boss && (
+        <div className="boss-bar" role="img" aria-label={`${play.boss.name} health ${play.boss.percent}%`}>
+          <span>{play.boss.name}</span>
+          <i><b style={{ width: `${play.boss.percent}%` }} /></i>
         </div>
       )}
     </>

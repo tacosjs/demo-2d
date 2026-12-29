@@ -15,7 +15,7 @@ export class Bot {
     if (this.immortal) this.w.player.hurt = 99;
     this.w.step({ ...NO_INPUT, ...input });
     if (this.w.phase === 'found') this.w.acknowledge();
-    if (++this.steps > 30_000) throw new Error(`Stuck in ${this.w.room.def.kind} "${this.w.room.def.template}" at ${JSON.stringify(cellOf(this.w.player))}`);
+    if (++this.steps > 60_000) throw new Error(`Stuck in ${this.w.room.def.kind} "${this.w.room.def.template}" at ${Math.round(this.w.player.x)},${Math.round(this.w.player.y)}; enemies ${this.w.room.enemies.map((e) => `${e.kind}:${e.state}@${Math.round(e.x)},${Math.round(e.y)}`)}; drops ${this.w.room.drops.map((d) => `${d.kind}@${Math.round(d.x)},${Math.round(d.y)}`)}`);
   }
   private free = (c: number, r: number): boolean =>
     c > 0 && r > 0 && c < COLS - 1 && r < 10 && !isSolid(this.w.room, c, r, () => false);
@@ -77,20 +77,37 @@ export class Bot {
     for (let i = 0; i < 20; i++) this.press({});
   }
 
+  /** Buys powers first, then health if hurt, and leaves through the portal. */
+  shop(): void {
+    const { w } = this;
+    const want = (item: string) => (item === 'potion' ? w.player.hp <= w.stats.maxHp / 2 : item === 'heartRefill' ? w.player.hp <= w.stats.maxHp - 2 : true);
+    for (const offer of [...w.offers].reverse()) {
+      while (offer.stock && offer.price <= w.player.coins && want(offer.item)) this.useOn(offer, { interact: true });
+    }
+    this.goTo({ c: 10, r: 2 });
+    while (w.phase === 'play') this.steer(w.room.portal!);
+  }
+
   fight(): void {
     const { player: p } = this.w;
     while (this.w.room.enemies.length && this.w.phase === 'play') {
       const e = [...this.w.room.enemies].sort((a, b) => distance(a, p) - distance(b, p))[0];
       const d = towards(p, e);
       const gap = distance(p, e);
-      const danger = this.w.room.projectiles.some((s) => distance(s, p) < 22) || (e.state === 'charge' && gap < 45) || (e.state === 'jump' && e.timer < 12);
+      const sees = clearLine(p, cellOf(e), (c, r) => !this.free(c, r));
+      const spike = this.w.room.hazards.find((h) => h.delay < 24 && Math.abs(h.x - p.x) < 14 && Math.abs(h.y - p.y) < 13);
+      if (spike && !p.roll) {
+        const away = towards(spike, p);
+        this.press({ x: away.x || 1, y: away.y });
+        continue;
+      }
+      const danger = this.w.room.projectiles.some((s) => distance(s, p) < 22) || (e.state === 'charge' && gap < 45) || (e.state === 'jump' && e.timer < 12) || (e.state === 'dash' && gap < 60);
       if (danger && !p.rollWait && !p.roll) this.press({ x: -d.y, y: d.x, roll: true });
       else if (gap < e.hw + 17) {
         const straight = Math.abs(d.x) > Math.abs(d.y) ? { x: Math.sign(d.x), y: 0 } : { x: 0, y: Math.sign(d.y) };
         this.press({ ...straight, attack: this.steps % 6 === 0 });
       } else {
         const next = this.pathTo([cellOf(e)]);
-        const sees = clearLine(p, cellOf(e), (c, r) => !this.free(c, r));
         if (next) this.steer(gap < 30 && sees ? e : centreOf(next));
         else this.press(d);
       }
@@ -207,33 +224,44 @@ export class Bot {
   /** Visits every room, picking up keys, and saves the locked doors for when a key is in hand. */
   play(): void {
     const { w } = this;
+    const unseen = (id: number): boolean =>
+      id !== w.temple.boss && (!w.rooms[id].visited ||
+        Object.entries(w.rooms[id].def.doors).some(([dir, d]) => dir !== w.rooms[id].def.back && unseen(d.to)));
     const visit = (): void => {
       this.solve();
       if (w.phase !== 'play') return;
       const { room } = w;
       if (room.def.kind === 'boss') {
+        this.collect();
         this.goTo({ c: 10, r: 5 });
         for (let i = 0; i < 30 && w.phase === 'play'; i++) this.steer({ x: 160, y: 88 });
         return;
       }
       if (room.def.kind === 'treasure' && !room.chestOpen) this.useOn(cellsOf(room.def.grid, 'T')[0], { interact: true });
-      const key = room.drops.find((x) => x.kind === 'key');
-      if (key) while (room.drops.includes(key)) this.goToPoint(key);
+      this.collect();
       for (const dir of DIRS) {
         const door = room.def.doors[dir];
-        if (!door || dir === room.def.back || w.rooms[door.to].visited || door.to === w.temple.boss) continue;
+        if (!door || dir === room.def.back || !unseen(door.to)) continue;
+        // Come back later for doors there is no key for yet.
+        if (w.doorState(dir) === 'locked' && !w.player.keys) continue;
         this.leave(dir);
         visit();
         if (w.phase !== 'play') return;
         this.leave(OPPOSITE[dir]);
       }
     };
-    visit();
+    for (let pass = 0; pass < 4 && w.phase === 'play' && unseen(w.temple.start); pass++) visit();
     if (w.phase !== 'play') return;
     const route: Dir[] = [];
     for (let at = w.temple.rooms[w.temple.boss]; at.back; at = w.temple.rooms[at.doors[at.back]!.to]) route.unshift(OPPOSITE[at.back]);
     for (const dir of route) this.leave(dir);
     visit();
+  }
+  /** Picks up everything useful. Hearts stay on the floor at full health. */
+  private collect(): void {
+    const { room, player } = this.w;
+    const wanted = () => room.drops.find((d) => (d.kind === 'heart' ? player.hp < this.w.stats.maxHp : true));
+    for (let drop = wanted(); drop && this.w.phase === 'play'; drop = wanted()) this.goToPoint(drop);
   }
   private goToPoint(to: Vec): void {
     const here = cellOf(this.w.player);

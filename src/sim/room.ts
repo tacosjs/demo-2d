@@ -1,5 +1,5 @@
-import type { Drop, Enemy, Projectile } from './entities';
-import { cellOf, centreOf, COLS, ROWS, type Box, type Cell, type Dir } from './geometry';
+import type { Drop, Enemy, Hazard, Projectile } from './entities';
+import { cellOf, centreOf, COLS, ROWS, type Box, type Cell, type Dir, type Vec } from './geometry';
 import { findMirrors, traceBeams, type BeamResult, type Mirror } from './puzzles/beam';
 import { isRaised } from './puzzles/crystal';
 import type { Colour, RoomDef } from './types';
@@ -18,19 +18,21 @@ export interface RoomState {
   enemies: Enemy[];
   projectiles: Projectile[];
   drops: Drop[];
+  hazards: Hazard[];
   blocks: Block[];
   raised: Colour;
   mirrors: Mirror[];
   beams: BeamResult;
   chestOpen: boolean;
-  portal: boolean;
+  /** Centre of the way out, once it is open. */
+  portal: Vec | null;
 }
 
 export function newRoom(def: RoomDef): RoomState {
   const room: RoomState = {
-    def, visited: false, done: def.kind === 'start' || def.kind === 'treasure',
-    enemies: [], projectiles: [], drops: [], blocks: [], raised: def.raised, mirrors: [],
-    beams: { steps: [], lit: new Set(), eyes: 0 }, chestOpen: false, portal: false,
+    def, visited: false, done: def.kind === 'start' || def.kind === 'treasure' || def.kind === 'shop',
+    enemies: [], projectiles: [], drops: [], hazards: [], blocks: [], raised: def.raised, mirrors: [],
+    beams: { steps: [], lit: new Set(), eyes: 0 }, chestOpen: false, portal: null,
   };
   resetPuzzle(room);
   return room;
@@ -48,7 +50,7 @@ export function cellsOf(grid: readonly string[], tile: string): Cell[] {
   return grid.flatMap((row, r) => [...row].flatMap((ch, c) => (ch === tile ? [{ c, r }] : [])));
 }
 
-const SOLID = new Set(['#', 'C', 'T', '/', '\\', '>', '<', '^', 'v', 'S']);
+const SOLID = new Set(['#', 'C', 'T', '/', '\\', '>', '<', '^', 'v', 'S', 'O', 'K']);
 
 /** Barriers all stay down once the puzzle is solved, so the way back is free. */
 export const barrierUp = (room: RoomState, tile: string): boolean => !room.done && isRaised(tile, room.raised);

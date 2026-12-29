@@ -1,30 +1,35 @@
 import { Audio } from './audio/audio';
-import { generateTemple } from './gen/temple';
 import { Input } from './input/input';
 import { Renderer } from './render/renderer';
-import { walletAfterDeath } from './run/economy';
+import { afterClear, afterDeath, afterWin, buyUpgrade } from './run/economy';
+import { POWERS } from './run/powers';
+import { afterTemple, chooseReward, FINAL_TEMPLE, newRun, shopOf, templeOf, type Run } from './run/run';
 import { loadProfile, saveProfile, type Profile } from './run/save';
-import { DELTA, type Dir } from './sim/geometry';
-import { PUZZLE_KINDS, NO_INPUT, type Door, type GameEvent } from './sim/types';
+import { nextPrice, UPGRADE_IDS, UPGRADES } from './run/upgrades';
+import { centreOf, DELTA, type Dir } from './sim/geometry';
+import { PUZZLE_KINDS, NO_INPUT, type BossKind, type Door, type GameEvent, type PowerUpKind } from './sim/types';
 import { World } from './sim/world';
-import { INITIAL, Store, type MapRoom, type Screen } from './store';
+import { INITIAL, Store, type MapRoom, type MenuItem, type Screen, type Snapshot } from './store';
 
 const STEP_MS = 1000 / 60;
 /** Pause after dying or winning before the menu appears, so held buttons do not skip it. */
 const END_DELAY = 50;
 
-export type Command = 'start' | 'resume' | 'quit' | 'mute' | 'continue';
-export const MENUS: Partial<Record<Screen, { label: string; command: Command }[]>> = {
-  title: [{ label: 'Enter the temple', command: 'start' }],
-  paused: [
-    { label: 'Resume', command: 'resume' },
-    { label: 'Sound on / off', command: 'mute' },
-    { label: 'Abandon temple', command: 'quit' },
-  ],
-  found: [{ label: 'Continue', command: 'continue' }],
-  dead: [{ label: 'Try a new temple', command: 'start' }, { label: 'Title screen', command: 'quit' }],
-  won: [{ label: 'Enter another temple', command: 'start' }, { label: 'Title screen', command: 'quit' }],
+/** Normal and hard versions. */
+const BOSS_NAMES: Record<BossKind, readonly [string, string]> = {
+  raccoon: ['Giant Raccoon', 'Golden Raccoon'],
+  slime: ['Giant Slime', 'Toxic Slime'],
+  bamboo: ['Bamboo Beast', 'Withered Bamboo Beast'],
+  samurai: ['Giant Samurai', 'Azure Samurai'],
 };
+
+const GOODS = {
+  ...POWERS,
+  heartRefill: { name: 'Heart', text: 'Heals one heart' },
+  potion: { name: 'Potion', text: 'Heals every heart' },
+};
+
+type Action = MenuItem & { run: () => void };
 
 const storage = {
   getItem: (k: string) => localStorage.getItem(k),
@@ -40,15 +45,18 @@ export class Game {
   readonly audio = new Audio();
   world: World | null = null;
   private profile: Profile = loadProfile(storage);
+  /** The run being played. The saved copy in the profile stays at the last shop. */
+  private run: Run | null = null;
   private screen: Screen = 'loading';
   private menuIndex = 0;
-  private coinsLost = 0;
+  private end: Snapshot['end'] = null;
+  private unsaved = false;
   private endTimer = 0;
   private raf = 0;
   private last = 0;
   private spare = 0;
   private destroyed = false;
-  private fixedSeed: number | null;
+  private readonly fixedSeed: number | null;
 
   constructor() {
     const seed = Number(new URLSearchParams(location.search).get('seed'));
@@ -69,8 +77,7 @@ export class Game {
       return;
     }
     host.appendChild(this.renderer.app.canvas);
-    this.audio.setTrack('title');
-    this.show('title');
+    this.toTitle();
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -83,25 +90,95 @@ export class Game {
     if (this.raf) this.renderer.destroy();
   }
 
-  readonly run = (command: Command): void => {
-    this.audio.unlock();
-    switch (command) {
-      case 'start': return this.start();
-      case 'resume': return this.show('playing');
-      case 'mute': return this.audio.setMuted(!this.audio.muted);
-      case 'continue':
-        this.world?.acknowledge();
-        return this.show('playing');
-      case 'quit':
-        // Coins picked up in an abandoned temple are not banked.
-        this.world = null;
-        this.audio.setTrack('title');
-        return this.show('title');
+  // ---- Menus ----
+
+  /** The choices on the current screen. */
+  private actions(): Action[] {
+    const { run, profile } = this;
+    switch (this.screen) {
+      case 'title': {
+        const saved = profile.run;
+        const fresh: Action = { label: 'New run', detail: saved ? 'Gives up the saved one' : undefined, run: () => this.show('upgrades') };
+        return saved
+          ? [{ label: 'Continue run', detail: `Temple ${saved.temple} is next`, run: () => this.resume(saved) }, fresh]
+          : [fresh];
+      }
+      case 'upgrades':
+        return [
+          { label: 'Enter temple 1', run: () => this.begin() },
+          ...UPGRADE_IDS.map((id): Action => {
+            const { name, text, prices } = UPGRADES[id];
+            const price = nextPrice(profile.upgrades, id);
+            return {
+              label: `${name} ${profile.upgrades[id]}/${prices.length}`, detail: text, price: price ?? undefined,
+              disabled: price === null || price > profile.coins,
+              run: () => {
+                const bought = buyUpgrade(this.profile, id);
+                if (bought) this.save(bought);
+              },
+            };
+          }),
+          { label: 'Back', run: () => this.toTitle() },
+        ];
+      case 'reward':
+        return (run?.reward ?? []).map((id, i) => ({
+          label: POWERS[id].name, detail: POWERS[id].text, icon: `power-${id}`,
+          run: () => {
+            this.run = chooseReward(this.run!, i, profile.upgrades);
+            this.enterShop();
+          },
+        }));
+      case 'paused':
+        return [
+          { label: 'Resume', run: () => this.show('playing') },
+          { label: `Sound: ${this.audio.muted ? 'off' : 'on'}`, run: () => this.audio.setMuted(!this.audio.muted) },
+          { label: 'Quit to title', detail: profile.run ? 'Continue later from the last shop' : 'This run is not saved until the first shop', run: () => this.toTitle() },
+        ];
+      case 'found':
+        return [{ label: 'Continue', run: () => { this.world?.acknowledge(); this.show('playing'); } }];
+      case 'dead':
+        return [{ label: 'New run', run: () => this.show('upgrades') }, { label: 'Title screen', run: () => this.toTitle() }];
+      case 'won':
+        return [
+          { label: 'Keep going', detail: 'Endless temples, harder each time', run: () => this.goEndless() },
+          { label: 'Finish here', run: () => this.toTitle() },
+        ];
+      default:
+        return [];
     }
+  }
+
+  readonly choose = (index: number): void => {
+    this.audio.unlock();
+    const action = this.actions()[index];
+    if (!action) return;
+    this.menuIndex = index;
+    this.audio.play(action.disabled ? 'denied' : action.price ? 'buy' : 'menuAccept');
+    if (!action.disabled) action.run();
+    this.publish();
   };
   readonly highlight = (index: number): void => {
     this.menuIndex = index;
   };
+
+  private menu(): void {
+    const pressed = this.input.takePressed();
+    if (!pressed.size) return;
+    this.audio.unlock();
+    const count = this.actions().length;
+    if (!count) return;
+    if (this.screen === 'paused' && pressed.has('pause')) return this.show('playing');
+    if (this.screen === 'upgrades' && pressed.has('pause')) return this.toTitle();
+    const move = Number(pressed.has('down') || pressed.has('right')) - Number(pressed.has('up') || pressed.has('left'));
+    // On a controller A confirms, as players expect; in play the same button rolls.
+    const confirm = pressed.has('attack') || pressed.has('interact') || (this.input.device === 'gamepad' && pressed.has('roll'));
+    if (move) {
+      this.menuIndex = (this.menuIndex + move + count) % count;
+      this.audio.play('menuMove');
+    }
+    // Not "else": a fast player can press both within one frame.
+    if (confirm) this.choose(this.menuIndex);
+  }
 
   private show(screen: Screen): void {
     this.screen = screen;
@@ -113,14 +190,86 @@ export class Game {
     if (this.screen === 'playing' && !this.endTimer) this.show('paused');
   }
 
-  private start(): void {
-    const seed = this.fixedSeed ?? randomSeed();
-    this.world = new World(generateTemple(seed, 1), { coins: this.profile.coins });
+  // ---- The run ----
+
+  private save(profile: Profile): void {
+    this.profile = profile;
+    this.unsaved = !saveProfile(storage, profile);
+  }
+
+  /** Leaving a temple this way loses only what happened since the last shop. */
+  private toTitle(): void {
+    this.world = null;
+    this.run = null;
+    this.audio.setTrack('title');
+    this.show('title');
+  }
+
+  private begin(): void {
+    this.save({ ...this.profile, run: null });
+    this.run = newRun(this.fixedSeed ?? randomSeed(), this.profile.upgrades);
+    this.enterTemple();
+  }
+
+  private resume(run: Run): void {
+    this.run = run;
+    if (run.reward) this.show('reward');
+    else this.enterShop();
+  }
+
+  private open(world: World, track: 'temple' | 'dungeon' | 'shop'): void {
+    this.world = world;
+    this.end = null;
+    this.endTimer = this.spare = 0;
     this.renderer.clearEffects();
-    this.endTimer = this.coinsLost = this.spare = 0;
-    this.audio.setTrack('temple');
+    this.audio.setTrack(track);
     this.show('playing');
   }
+
+  private enterTemple(): void {
+    const run = this.run!;
+    const { coins, upgrades } = this.profile;
+    this.open(new World(templeOf(run), { powers: run.powers, hp: run.hp, upgrades, coins }), run.temple % 2 ? 'temple' : 'dungeon');
+  }
+
+  private enterShop(): void {
+    const { temple, offers } = shopOf(this.run!);
+    const { coins, upgrades } = this.profile;
+    this.open(new World(temple, { powers: this.run!.powers, hp: this.run!.hp, upgrades, coins, offers }), 'shop');
+    this.saveShop();
+  }
+
+  /** The shop is the save point: every purchase is stored together with the coins it cost. */
+  private saveShop(): void {
+    const { player, powers, offers } = this.world!;
+    this.run = { ...this.run!, powers: [...powers], hp: player.hp, stock: offers.map((o) => o.stock) };
+    this.save({ ...this.profile, coins: player.coins, run: this.run });
+  }
+
+  private clearTemple(): void {
+    const { player, powers, steps } = this.world!;
+    const run = this.run!;
+    const cleared = afterClear(this.profile, player.coins, run.temple);
+    if (run.temple === FINAL_TEMPLE) {
+      const total = run.steps + steps;
+      this.end = { temple: run.temple, coinsLost: 0, steps: total };
+      this.save({ ...afterWin(cleared, total), run: null });
+      this.show('won');
+      return;
+    }
+    this.run = afterTemple(run, { powers, hp: player.hp, steps }, this.profile.upgrades);
+    this.save({ ...cleared, run: this.run });
+    this.show('reward');
+  }
+
+  private goEndless(): void {
+    const { player, powers, steps } = this.world!;
+    this.run = afterTemple({ ...this.run!, endless: true }, { powers, hp: player.hp, steps }, this.profile.upgrades);
+    this.save({ ...this.profile, run: this.run });
+    this.show('reward');
+  }
+
+  // ---- Every frame ----
 
   private readonly frame = (now: number): void => {
     this.raf = requestAnimationFrame(this.frame);
@@ -144,29 +293,15 @@ export class Game {
     if (this.world) this.renderer.render(this.world, stepped && this.screen !== 'paused');
   };
 
-  private menu(): void {
-    const pressed = this.input.takePressed();
-    if (!pressed.size) return;
-    this.audio.unlock();
-    const items = MENUS[this.screen];
-    if (!items) return;
-    if (this.screen === 'paused' && pressed.has('pause')) return this.run('resume');
-    if (pressed.has('up')) this.menuIndex = (this.menuIndex + items.length - 1) % items.length;
-    if (pressed.has('down')) this.menuIndex = (this.menuIndex + 1) % items.length;
-    // On a controller A confirms, as players expect; in play the same button rolls.
-    const confirm = pressed.has('attack') || pressed.has('interact') || (this.input.device === 'gamepad' && pressed.has('roll'));
-    if (confirm) {
-      this.audio.play('menuAccept');
-      this.run(items[this.menuIndex].command);
-    } else if (items.length > 1 && (pressed.has('up') || pressed.has('down'))) this.audio.play('menuMove');
-  }
-
   private step(): void {
     const world = this.world!;
     const pressed = this.input.takePressed();
     if (this.endTimer) {
       world.step(NO_INPUT);
-      if (--this.endTimer === 0) this.show(world.phase === 'won' ? 'won' : 'dead');
+      if (--this.endTimer === 0) {
+        if (world.phase === 'won') this.clearTemple();
+        else this.show('dead');
+      }
       return;
     }
     if (pressed.has('pause')) return this.pause();
@@ -175,57 +310,70 @@ export class Game {
   }
 
   private react(event: GameEvent, world: World): void {
-    this.audio.react(event);
+    const shop = world.room.def.kind === 'shop';
+    if (!(shop && event.type === 'won')) this.audio.react(event);
     this.renderer.react(event);
     switch (event.type) {
       case 'hurt': this.input.rumble(0.7, 160); break;
       case 'slam': this.input.rumble(0.9, 220); break;
       case 'crit': this.input.rumble(0.3, 70); break;
-      case 'enterBoss': this.audio.setTrack('boss'); break;
-      case 'bossDead': this.input.rumble(1, 500); this.audio.setTrack('temple'); break;
-      case 'playerDead': {
-        const kept = walletAfterDeath(world.player.coins);
-        this.coinsLost = world.player.coins - kept;
-        this.finish({ ...this.profile, coins: kept });
+      case 'enterBoss': this.audio.setTrack(world.temple.guardian.kind === 'samurai' ? 'final' : 'boss'); break;
+      case 'bossDead': this.input.rumble(1, 500); this.audio.setTrack(null); break;
+      case 'buy': this.saveShop(); break;
+      case 'playerDead':
+        // Saved at once, so closing the tab now does not undo the loss.
+        this.end = { temple: world.temple.number, coinsLost: world.player.coins, steps: 0 };
+        this.save(afterDeath(this.profile, world.player.coins));
+        this.end.coinsLost -= this.profile.coins;
+        this.endTimer = END_DELAY;
+        this.audio.setTrack(null);
         break;
-      }
       case 'won':
-        this.finish({ ...this.profile, coins: world.player.coins, templesCleared: this.profile.templesCleared + 1 });
+        if (shop) this.enterTemple();
+        else this.endTimer = END_DELAY;
         break;
     }
   }
 
-  private finish(profile: Profile): void {
-    this.profile = profile;
-    saveProfile(storage, profile);
-    this.endTimer = END_DELAY;
-    this.audio.setTrack(null);
-  }
-
   private publish(): void {
-    const w = this.world;
-    const base = {
-      ...INITIAL, screen: this.screen, device: this.input.device, muted: this.audio.muted,
-      wallet: this.profile.coins, coinsLost: this.coinsLost, menuIndex: this.menuIndex,
-    };
-    if (!w) return this.store.set(base);
-    const p = w.player;
-    const boss = w.boss;
     this.store.set({
-      ...base,
-      seed: w.temple.seed,
-      hp: p.hp,
-      maxHp: w.stats.maxHp,
-      coins: p.coins,
-      keys: p.keys,
-      powerUp: p.powerUp && { kind: p.powerUp.kind, seconds: Math.ceil(p.powerUp.left / 60) },
-      powers: [...w.powers],
-      found: w.found,
-      prompt: w.prompt,
-      bossHp: boss && Math.max(0, Math.round((boss.hp / boss.maxHp) * 100)),
-      map: mapOf(w),
+      ...INITIAL,
+      screen: this.screen,
+      device: this.input.device,
+      menu: this.actions().map(({ run: _, ...item }) => item),
+      menuIndex: this.menuIndex,
+      wallet: this.profile.coins,
+      records: this.profile.records,
+      unsaved: this.unsaved,
+      play: this.world && this.screen !== 'title' && this.screen !== 'upgrades' ? describe(this.world) : null,
+      end: this.end,
     });
   }
+}
+
+function describe(w: World): Snapshot['play'] {
+  const p = w.player;
+  const { boss } = w;
+  const { kind, hard } = w.temple.guardian;
+  return {
+    seed: w.temple.seed,
+    temple: w.temple.number,
+    shop: w.room.def.kind === 'shop',
+    hp: p.hp,
+    maxHp: w.stats.maxHp,
+    coins: p.coins,
+    keys: p.keys,
+    powerUps: (Object.entries(p.powerUps) as [PowerUpKind, number][]).map(([k, left]) => ({ kind: k, seconds: Math.ceil(left / 60) })),
+    powers: [...w.powers],
+    found: w.found,
+    prompt: w.prompt,
+    goods: w.offer && w.offer.stock ? GOODS[w.offer.item] : null,
+    boss: boss && { name: BOSS_NAMES[kind][Number(hard)], percent: Math.max(0, Math.round((boss.hp / boss.maxHp) * 100)) },
+    map: mapOf(w),
+    tags: w.offers.map((o) => ({
+      ...centreOf(o), text: o.stock ? `${o.price}` : 'Sold', affordable: o.stock > 0 && o.price <= p.coins,
+    })),
+  };
 }
 
 /** Visited rooms, plus the rooms their doors lead to. */

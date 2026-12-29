@@ -5,9 +5,10 @@ import { ROLL_STEPS, SWING_STEPS } from '../sim/player';
 import { EMITTERS } from '../sim/puzzles/beam';
 import { barrierColour } from '../sim/puzzles/crystal';
 import { barrierUp, doorDirAt, type RoomState } from '../sim/room';
-import type { GameEvent } from '../sim/types';
-import { SLIDE_STEPS, TRANSITION_STEPS, type World } from '../sim/world';
-import { loadPictures, type Pictures } from './art';
+import type { BossKind, GameEvent, PowerUpKind } from '../sim/types';
+import { HAZARD_STEPS, SLIDE_STEPS, TRANSITION_STEPS, type World } from '../sim/world';
+import { isBoss } from '../sim/combat';
+import { loadPictures, SHOP_THEME, type Pictures } from './art';
 
 interface Particle {
   x: number;
@@ -31,6 +32,9 @@ interface Options {
   anchorY?: number;
   add?: boolean;
 }
+/** Temple 1 to 5 each look different; endless mode goes round again. */
+const themeOf = (room: RoomState, temple: number): number => (room.def.kind === 'shop' ? SHOP_THEME : (temple - 1) % 5);
+
 const ANGLE: Record<Dir, number> = { right: 0, down: Math.PI / 2, left: Math.PI, up: -Math.PI / 2 };
 
 /**
@@ -95,6 +99,9 @@ export class Renderer {
       case 'plate': case 'mirror': case 'crystal': burst(8, 0x8df0f5, 1.2); break;
       case 'solved': burst(26, 0x6fc455, 2.2); break;
       case 'unlock': case 'chest': burst(16, 0xffd34d, 1.6); break;
+      case 'spikes': burst(4, 0xcfc2a5, 1.2); break;
+      case 'slash': this.shake = 6; break;
+      case 'buy': burst(16, 0xffd34d, 1.6); break;
       case 'slam': burst(20, 0x8b8577, 2.4, 3); this.shake = 11; break;
       case 'bossDead': burst(80, 0xffd34d, 3.4, 3); this.shake = 26;
         for (let i = 0; i < 6; i++) this.smoke.push({ x: e.x - 24 + i * 10, y: e.y - 16 + (i % 3) * 14, age: -i * 6 });
@@ -167,6 +174,7 @@ export class Renderer {
 
   private room(world: World, room: RoomState, ox: number, oy: number, drawJim?: () => void): void {
     const { grid } = room.def;
+    const theme = themeOf(room, world.temple.number);
     const rug = room.def.kind === 'start' || room.def.kind === 'boss';
     const raised: { r: number; draw: () => void }[] = [];
     for (let r = 0; r < ROWS; r++) {
@@ -177,7 +185,7 @@ export class Renderer {
         const edge = r === 0 || c === 0 || r === ROWS - 1 || c === COLS - 1;
         if (tile === '#' && edge) {
           const side = `${r === 0 ? 'n' : r === ROWS - 1 ? 's' : ''}${c === 0 ? 'w' : c === COLS - 1 ? 'e' : ''}`;
-          this.draw(`wall-${side}`, x, y);
+          this.draw(`wall${theme}-${side}`, x, y);
           continue;
         }
         if (tile === 'D') {
@@ -187,11 +195,12 @@ export class Renderer {
           this.draw(name, x + 8, y + 8, { rotation: state === 'locked' ? 0 : ANGLE[dir] + Math.PI / 2 });
           continue;
         }
-        this.draw(`floor${[0, 0, 1, 0, 0, 2, 0, 1, 0, 0, 0][(c * 5 + r * 13 + c * r) % 11]}`, x, y);
-        if (rug && r === 9 && c === 18) this.draw('rug', ox + ROOM_W / 2 - 32, oy + ROOM_H / 2 - 32);
+        this.draw(`floor${theme}-${[0, 0, 1, 0, 0, 2, 0, 1, 0, 0, 0][(c * 5 + r * 13 + c * r) % 11]}`, x, y);
+        if (rug && r === 9 && c === 18) this.draw(`rug${theme}`, ox + ROOM_W / 2 - 32, oy + ROOM_H / 2 - 32);
         const on = (name: string, o?: Options) => this.draw(name, o?.rotation !== undefined ? x + 8 : x, o?.rotation !== undefined ? y + 8 : y, o);
         switch (tile) {
           case '#': on('pillar'); break;
+          case 'O': on('pillar'); break;
           case 'P': on(room.blocks.some((b) => b.c === c && b.r === r) || room.done ? 'plateDone' : 'plate'); break;
           case 'R': on('reset', { alpha: room.done ? 0.4 : 1 }); break;
           case 'G': on(room.done ? 'plateDone' : 'goal'); break;
@@ -207,7 +216,11 @@ export class Renderer {
     this.beams(room, ox, oy);
     if (room.portal) {
       const pulse = 1 + Math.sin(this.frame / 9) * 0.08;
-      this.draw('portal', ox + ROOM_W / 2, oy + ROOM_H / 2, { rotation: this.frame / 20, w: 30 * pulse, h: 30 * pulse });
+      this.draw('portal', ox + room.portal.x, oy + room.portal.y, { rotation: this.frame / 20, w: 30 * pulse, h: 30 * pulse });
+    }
+    for (const h of room.hazards) {
+      if (!h.delay) continue;
+      this.draw('marker', ox + h.x, oy + h.y + 2, { centre: true, w: 17, h: 11, tint: 0xe0392f, alpha: h.delay % 10 < 5 ? 0.7 : 0.4 });
     }
     for (const b of room.blocks) {
       const t = b.slide / SLIDE_STEPS;
@@ -221,7 +234,13 @@ export class Renderer {
       this.draw('shadow', ox + d.x, oy + d.y + 5, { centre: true, w: 8, h: 4, alpha: 0.3 });
       this.draw(d.kind === 'coin' ? `coin-${Math.floor(this.frame / 8 + d.id) % 4}` : d.kind, ox + d.x, oy + d.y - lift, { centre: true });
     }
-    for (const e of room.enemies) raised.push({ r: e.y, draw: () => this.enemy(e, ox, oy) });
+    for (const h of room.hazards) {
+      if (h.delay) continue;
+      const frame = Math.min(9, Math.floor(((HAZARD_STEPS - h.left) / HAZARD_STEPS) * 10));
+      raised.push({ r: h.y, draw: () => this.draw(`spikes-${frame}`, ox + h.x, oy + h.y - 17, { centre: true }) });
+    }
+    if (room.def.kind === 'shop') this.shop(world, raised, ox, oy);
+    for (const e of room.enemies) raised.push({ r: e.y, draw: () => this.enemy(e, world.temple.number, ox, oy) });
     if (drawJim) raised.push({ r: world.player.y, draw: drawJim });
     raised.sort((a, b) => a.r - b.r).forEach((x) => x.draw());
     for (const s of room.projectiles) {
@@ -229,6 +248,24 @@ export class Renderer {
       const name = room.def.kind === 'boss' ? 'rock' : 'fireball';
       this.draw(`${name}-${Math.floor(this.frame / 5) % 4}`, ox + s.x, oy + s.y, { centre: true });
     }
+  }
+
+  private shop(world: World, raised: { r: number; draw: () => void }[], ox: number, oy: number): void {
+    const { grid } = world.room.def;
+    const r = grid.findIndex((row) => row.includes('K'));
+    const keeper = centreOf({ c: grid[r].indexOf('K'), r });
+    raised.push({
+      r: keeper.y,
+      draw: () => {
+        this.draw('shadow', ox + keeper.x, oy + keeper.y + 6, { centre: true, w: 13, h: 5, alpha: 0.35 });
+        this.draw(`keeper-${Math.floor(this.frame / 30) % 2}`, ox + keeper.x, oy + keeper.y - 2, { centre: true });
+      },
+    });
+    world.offers.forEach((offer, i) => {
+      const at = centreOf(offer);
+      if (!offer.stock) return;
+      raised.push({ r: at.y, draw: () => this.draw(`power-${offer.item}`, ox + at.x, oy + at.y - 11 + Math.sin(this.frame / 16 + i) * 1.5, { centre: true }) });
+    });
   }
 
   private beams(room: RoomState, ox: number, oy: number): void {
@@ -250,45 +287,74 @@ export class Renderer {
     }
   }
 
-  private enemy(e: Enemy, ox: number, oy: number): void {
+  private enemy(e: Enemy, temple: number, ox: number, oy: number): void {
     const x = ox + e.x;
     const y = oy + e.y;
-    const big = e.kind === 'raccoon';
+    const big = isBoss(e);
     this.draw('shadow', x, y + (big ? 13 : 6), { centre: true, w: big ? 40 : 13, h: big ? 11 : 5, alpha: 0.35 });
     if (big && e.state === 'jump') {
       this.draw('marker', ox + e.aim.x, oy + e.aim.y + 8, { centre: true, w: 44, h: 18, tint: 0xe0392f, alpha: 0.55 });
     }
-    const dizzy = e.state === 'stunned';
+    const dizzy = e.state === 'stunned' || e.state === 'tired';
     const jitter = e.state === 'windup' || e.state === 'crouch' ? (this.frame % 4 < 2 ? 1 : -1) : 0;
     const bob = e.kind === 'shooter' ? Math.sin(this.frame / 12 + e.id) * 2 - 3 : 0;
-    this.draw(big ? this.raccoon(e) : this.monster(e), x + jitter, y - (big ? 14 : 3) - e.z + bob, {
+    const look = big ? this.boss(e) : { name: this.monster(e, temple), lift: 3, flip: false };
+    this.draw(look.name, x + jitter, y - look.lift - e.z + bob, {
       centre: true,
-      flip: big && e.state === 'charge' && e.aim.x < 0,
+      flip: look.flip,
       tint: e.flash ? 0xff7a7a : dizzy ? 0xa9b8ff : e.state === 'aim' && this.frame % 8 < 4 ? 0xffd34d : 0xffffff,
     });
+    if (e.strike) {
+      const left = e.facing === 'left';
+      this.draw('swoosh', ox + e.strike.x + (left ? -8 : 8), oy + e.strike.y - 4, { centre: true, flip: !left, alpha: 0.9 });
+    }
     if (dizzy) {
       for (let i = 0; i < 3; i++) {
         const a = this.frame / 9 + (i * Math.PI * 2) / 3;
-        this.draw('pixel', x + Math.cos(a) * (big ? 16 : 9), y - (big ? 40 : 13) + Math.sin(a) * 3, { centre: true, w: 2, h: 2, tint: 0xffd34d });
+        this.draw('pixel', x + Math.cos(a) * (big ? 16 : 9), y - (big ? 36 : 13) + Math.sin(a) * 3, { centre: true, w: 2, h: 2, tint: 0xffd34d });
       }
     }
   }
 
-  private monster(e: Enemy): string {
-    const sheet = { chaser: 'slime', shooter: 'eye', charger: 'beast', raccoon: '' }[e.kind];
+  private monster(e: Enemy, temple: number): string {
+    // From temple 3 on, monsters wear their second colours: they hit harder there.
+    const sheet = `${{ chaser: 'slime', shooter: 'eye', charger: 'beast' }[e.kind as 'chaser']}${temple >= 3 ? '2' : ''}`;
     const still = e.state === 'wait' || e.state === 'stunned' || e.state === 'windup';
     const pace = e.state === 'charge' ? 3 : 7;
     return `${sheet}-${e.facing}-${still ? 0 : Math.floor(this.frame / pace + e.id) % 4}`;
   }
 
-  private raccoon(e: Enemy): string {
-    const angry = e.hp <= e.maxHp / 2;
-    switch (e.state) {
-      case 'crouch': return 'raccoon-jump-0';
-      case 'jump': return `raccoon-jump-${e.timer > 26 ? 1 : e.timer > 12 ? 2 : 3}`;
-      case 'windup': case 'call': return `raccoon-charge-${Math.floor(this.frame / 6) % 2}`;
-      case 'charge': return `raccoon-attack-${Math.floor(this.frame / 4) % 4}`;
-      default: return `raccoon-idle-${Math.floor(this.frame / (angry ? 5 : 8)) % 6}`;
+  /** The frame for what a boss is doing, and how far its picture's centre sits above its feet. */
+  private boss(e: Enemy): { name: string; lift: number; flip: boolean } {
+    const kind = e.kind as BossKind;
+    const loop = (pace: number, frames: number) => Math.floor(this.frame / pace) % frames;
+    const look = (anim: string, i: number, lift: number, flip = false) => ({ name: `${kind}${e.hard ? '2' : ''}-${anim}-${i}`, lift, flip });
+    const angry = e.hard || e.hp <= e.maxHp / 2;
+    const idle = loop(angry ? 5 : 8, 6);
+    switch (kind) {
+      case 'raccoon':
+        if (e.state === 'crouch') return look('jump', 0, 14);
+        if (e.state === 'jump') return look('jump', e.timer > 26 ? 1 : e.timer > 12 ? 2 : 3, 14);
+        if (e.state === 'windup' || e.state === 'call') return look('charge', loop(6, 2), 14);
+        if (e.state === 'charge') return look('attack', loop(4, 4), 14, e.aim.x < 0);
+        return look('idle', idle, 14);
+      case 'slime':
+        if (e.state === 'crouch') return look('jump', 1, 8);
+        if (e.state === 'jump') return look('jump', 10, 8);
+        if (e.state === 'tired') return look('idle', 3 + loop(20, 2), 8);
+        return look('idle', loop(8, 5), 8);
+      case 'bamboo':
+        if (e.state === 'windup') return look('charge', loop(6, 3), 15);
+        if (e.state === 'fan' || e.state === 'spray' || e.state === 'spikes') return look('attack', loop(5, 4), 15);
+        if (e.state === 'walk') return look('walk', loop(angry ? 4 : 6, 12), 15);
+        return look('idle', idle, 15);
+      case 'samurai': {
+        const side = e.facing === 'left' ? 'left' : 'right';
+        if (e.state === 'windup' || e.state === 'dash') return look(`charge${side}`, e.state === 'dash' ? 2 : 1, 8);
+        if (e.state === 'slash') return look(`attack${side}`, Math.min(3, Math.floor((16 - e.timer) / 4)), 10);
+        if (e.state === 'blades' || e.state === 'cross' || e.state === 'call') return look(`charge${side}`, 1 + loop(8, 2), 8);
+        return e.state === 'walk' ? look('walk', loop(6, 6), 9) : look('idle', idle, 9);
+      }
     }
   }
 
@@ -301,17 +367,20 @@ export class Renderer {
     const swing = p.swing > 0;
     if (swing && p.facing === 'up') this.sword(world, x, y);
     const step = p.moving || world.transition ? Math.floor(this.frame / 6) % 4 : 0;
-    const blink = p.hurt > 0 && !p.powerUp && this.frame % 8 < 3;
+    const blink = p.hurt > 0 && !p.powerUps.shield && this.frame % 8 < 3;
     this.draw(swing ? `jim-swing-${p.facing}` : `jim-${p.facing}-${step}`, x, y - 3 + (p.roll ? 2 : 0), {
       centre: true,
       rotation: p.roll ? (1 - p.roll / ROLL_STEPS) * Math.PI * 2 * (p.rollDir.x < 0 ? -1 : 1) : 0,
       alpha: blink ? 0.35 : 1,
     });
     if (swing && p.facing !== 'up') this.sword(world, x, y);
-    if (p.powerUp && (p.powerUp.left > 120 || this.frame % 10 < 6)) {
-      const tint = { speed: 0xfff3b0, double: 0xe0392f, shield: 0x4c8df0 }[p.powerUp.kind];
-      for (let i = 0; i < 4; i++) {
-        const a = this.frame / 10 + (i * Math.PI) / 2;
+    // Six sparks shared between the active power-ups, each in its own colour. They blink when running out.
+    const active = Object.entries(p.powerUps) as [PowerUpKind, number][];
+    for (let i = 0; active.length && i < 6; i++) {
+      const [kind, left] = active[i % active.length];
+      const tint = { speed: 0xfff3b0, double: 0xe0392f, shield: 0x4c8df0 }[kind];
+      if (left > 120 || this.frame % 10 < 6) {
+        const a = this.frame / 10 + (i * Math.PI) / 3;
         this.draw('pixel', x + Math.cos(a) * 11, y - 3 + Math.sin(a) * 9, { centre: true, w: 2, h: 2, tint });
       }
     }

@@ -2,7 +2,7 @@ import { assetUrl } from '../render/art';
 import type { GameEvent } from '../sim/types';
 
 const NAMES = [
-  'blocked', 'bossDead', 'charge', 'chest', 'coin', 'crit', 'crystal', 'denied', 'doors', 'enemyDead', 'heart', 'hit',
+  'blocked', 'bossDead', 'buy', 'charge', 'chest', 'coin', 'crit', 'crystal', 'denied', 'doors', 'enemyDead', 'heart', 'hit',
   'hurt', 'key', 'menuAccept', 'menuMove', 'mirror', 'plate', 'playerDead', 'powerUp', 'push', 'reset', 'roll', 'shoot',
   'slam', 'solved', 'swing', 'unlock', 'won',
 ] as const;
@@ -13,13 +13,14 @@ const EVENTS: Partial<Record<GameEvent['type'], SoundName>> = {
   playerDead: 'playerDead', push: 'push', plate: 'plate', reset: 'reset', crystal: 'crystal', denied: 'denied',
   needKey: 'denied', mirror: 'mirror', solved: 'solved', doorsOpen: 'doors', doorsShut: 'doors', unlock: 'unlock',
   chest: 'chest', shoot: 'shoot', charge: 'charge', slam: 'slam', bossDead: 'bossDead', won: 'won',
+  spikes: 'push', slash: 'swing', buy: 'buy', noCoins: 'denied',
 };
 /** Quieter for sounds heard constantly; everything else plays at 1. */
 const VOLUME: Partial<Record<SoundName, number>> = { swing: 0.6, shoot: 0.5, push: 0.7, doors: 0.7, enemyDead: 0.7, menuMove: 0.6 };
 
-export type Track = 'title' | 'temple' | 'boss';
+export type Track = 'title' | 'temple' | 'dungeon' | 'shop' | 'boss' | 'final';
 /** Evens out the tracks, which are recorded at different loudness. */
-const MUSIC_VOLUME: Record<Track, number> = { title: 0.22, temple: 0.3, boss: 0.5 };
+const MUSIC_VOLUME: Record<Track, number> = { title: 0.22, temple: 0.3, dungeon: 0.32, shop: 0.42, boss: 0.5, final: 0.32 };
 
 export class Audio {
   muted = false;

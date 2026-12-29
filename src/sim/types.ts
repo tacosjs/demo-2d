@@ -1,9 +1,10 @@
 import type { Cell, Dir, Vec } from './geometry';
 
-export type RoomKind = 'start' | 'monster' | 'blocks' | 'crystal' | 'beam' | 'treasure' | 'boss';
+export type RoomKind = 'start' | 'monster' | 'blocks' | 'crystal' | 'beam' | 'treasure' | 'boss' | 'shop';
 export const PUZZLE_KINDS = ['blocks', 'crystal', 'beam'] as const;
 export type MonsterKind = 'chaser' | 'shooter' | 'charger';
-export type BossKind = 'raccoon';
+export const BOSS_KINDS = ['raccoon', 'slime', 'bamboo', 'samurai'] as const;
+export type BossKind = (typeof BOSS_KINDS)[number];
 export type EnemyKind = MonsterKind | BossKind;
 export type PowerUpKind = 'speed' | 'double' | 'shield';
 export type DropKind = 'heart' | 'coin' | 'key' | PowerUpKind;
@@ -49,6 +50,15 @@ export interface Temple {
   rooms: readonly RoomDef[];
   start: number;
   boss: number;
+  /** Which boss waits at the end. Hard ones fight as if already below half health. */
+  guardian: { kind: BossKind; hard: boolean };
+}
+
+/** Something for sale in a shop. */
+export interface Offer extends Cell {
+  item: PowerId | 'heartRefill' | 'potion';
+  price: number;
+  stock: number;
 }
 
 /** What the player is asking for during one step. Buttons are true only on the step they are pressed. */
@@ -64,7 +74,7 @@ export const NO_INPUT: ActionState = { x: 0, y: 0, attack: false, roll: false, i
 export type GameEventType =
   | 'swing' | 'roll' | 'hit' | 'crit' | 'enemyDead' | 'hurt' | 'blocked' | 'playerDead' | 'pickup'
   | 'push' | 'plate' | 'reset' | 'crystal' | 'denied' | 'mirror' | 'solved' | 'doorsOpen' | 'doorsShut'
-  | 'unlock' | 'needKey' | 'chest' | 'shoot' | 'slam' | 'charge' | 'bossDead' | 'enterBoss' | 'won';
+  | 'unlock' | 'needKey' | 'chest' | 'shoot' | 'slam' | 'charge' | 'bossDead' | 'spikes' | 'slash' | 'buy' | 'noCoins' | 'enterBoss' | 'won';
 
 export interface GameEvent extends Vec {
   type: GameEventType;

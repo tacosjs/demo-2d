@@ -42,6 +42,13 @@ const look = (page: Page) =>
 /** The game reacts on its next frame, so wait for it. */
 const started = (page: Page) => page.waitForFunction(() => (window as any).game.world !== null);
 
+/** Title, then the upgrade screen, then temple 1. */
+async function begin(page: Page, confirm: () => Promise<void>): Promise<void> {
+  await confirm();
+  await expect(page.getByRole('heading', { name: 'Before you go' })).toBeVisible();
+  await confirm();
+}
+
 async function playFirstFight(page: Page, pad: Pad): Promise<void> {
   await started(page);
   const d = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[dir];
@@ -83,7 +90,7 @@ test('keyboard: enter a room, win the fight and walk over the key', async ({ pag
   const errors = watch(page);
   await page.goto(`/?seed=${seed}`);
   await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
-  await page.keyboard.press('Enter');
+  await begin(page, () => page.keyboard.press('Enter'));
   const held = new Set<string>();
   await playFirstFight(page, {
     async move(x, y) {
@@ -119,7 +126,7 @@ test('gamepad: the same, with matching hints, and unplugging pauses', async ({ p
   };
   await page.goto(`/?seed=${seed}`);
   await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
-  await button(0);
+  await begin(page, () => button(0));
   await playFirstFight(page, {
     move: (x, y) => page.evaluate(([ax, ay]) => { (window as any).pad.axes = [ax, ay, 0, 0]; }, [x, y]),
     press: (b) => button(b === 'attack' ? 2 : 9),
@@ -137,7 +144,7 @@ test('dying costs half the coins, and the rest is still there after a reload', a
   const errors = watch(page);
   await page.goto(`/?seed=${seed}`);
   await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
-  await page.keyboard.press('Enter');
+  await begin(page, () => page.keyboard.press('Enter'));
   await started(page);
   await page.evaluate(() => {
     const p = (window as any).game.world.player;
@@ -147,6 +154,89 @@ test('dying costs half the coins, and the rest is still there after a reload', a
   await expect(page.getByRole('heading', { name: 'Jim has fallen' })).toBeVisible();
   await expect(page.getByText('He dropped 4 coins and keeps 5.')).toBeVisible();
   await page.reload();
-  await expect(page.locator('.wallet')).toHaveText('5');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('wallet')).toHaveText('5');
+  expect(errors).toEqual([]);
+});
+
+test('boss, reward, shop and resume: a run carries on where the last shop left it', async ({ page }) => {
+  const errors = watch(page);
+  await page.goto(`/?seed=${seed}`);
+  await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
+  await begin(page, () => page.keyboard.press('Enter'));
+  await started(page);
+  // Skip the temple itself, which the unit tests play through: step into the open portal with 200 coins.
+  await page.evaluate(() => {
+    const { world } = (window as any).game;
+    world.player.coins = 200;
+    world.room.portal = { x: world.player.x, y: world.player.y };
+  });
+  await expect(page.getByRole('heading', { name: 'Choose a power' })).toBeVisible();
+  await expect(page.locator('.cards button')).toHaveCount(3);
+  await page.keyboard.press('d');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Shop', { exact: true })).toBeVisible();
+
+  // Stand below the third pedestal and buy its power.
+  await page.evaluate(() => {
+    const { world } = (window as any).game;
+    const offer = world.offers[2];
+    Object.assign(world.player, { x: offer.c * 16 + 8, y: offer.r * 16 + 24, facing: 'up' });
+  });
+  await expect(page.getByText('Buy for 30')).toBeVisible();
+  await page.keyboard.press('e');
+  await expect(page.getByTestId('coins')).toHaveText('170');
+  await expect(page.locator('.tag').nth(2)).toHaveText('Sold');
+
+  await page.reload();
+  await expect(page.getByText('Temple 2 is next')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('coins')).toHaveText('170');
+  await expect(page.locator('.tag').nth(2)).toHaveText('Sold');
+  expect(await page.evaluate(() => (window as any).game.world.powers.length)).toBe(2);
+
+  // Through the shop's portal into temple 2.
+  await page.evaluate(() => {
+    const { world } = (window as any).game;
+    Object.assign(world.player, world.room.portal);
+  });
+  await page.waitForFunction(() => (window as any).game.world.rooms.length > 1);
+  expect(await page.evaluate(() => (window as any).game.world.temple.number)).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+test('two power-ups show at the same time', async ({ page }) => {
+  await page.goto(`/?seed=${seed}`);
+  await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
+  await begin(page, () => page.keyboard.press('Enter'));
+  await started(page);
+  await page.evaluate(() => {
+    const { player, room } = (window as any).game.world;
+    ['speed', 'shield'].forEach((kind, i) => room.drops.push({ id: 900 + i, kind, x: player.x, y: player.y, hw: 6, hh: 6, age: 0 }));
+  });
+  await expect(page.getByTestId('power-up-speed')).toBeVisible();
+  await expect(page.getByTestId('power-up-shield')).toBeVisible();
+});
+
+test('after the final boss the run can go on into endless mode', async ({ page }) => {
+  const errors = watch(page);
+  await page.goto(`/?seed=${seed}`);
+  await expect(page.getByRole('heading', { name: "Jim's Temples" })).toBeVisible();
+  await begin(page, () => page.keyboard.press('Enter'));
+  await started(page);
+  await page.evaluate(() => {
+    const { game } = window as any;
+    game.run = { ...game.run, temple: 5 };
+    game.enterTemple();
+    game.world.room.portal = { x: game.world.player.x, y: game.world.player.y };
+  });
+  await expect(page.getByRole('heading', { name: 'You beat all five temples!' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Choose a power' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Shop', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Temple 6 is next')).toBeVisible();
+  await expect(page.getByText('Runs won: 1')).toBeVisible();
   expect(errors).toEqual([]);
 });

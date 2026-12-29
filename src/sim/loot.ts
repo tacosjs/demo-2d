@@ -1,9 +1,9 @@
-import { heroStats } from '../run/powers';
+import type { HeroStats } from '../run/powers';
 import type { Drop } from './entities';
 import type { Vec } from './geometry';
-import { POWER_UP_STEPS, type Player } from './player';
+import { POWER_UP_MAX_STEPS, POWER_UP_STEPS, type Player } from './player';
 import type { Rng } from './rng';
-import type { DropKind, PowerId, PowerUpKind } from './types';
+import type { DropKind, PowerUpKind } from './types';
 
 const POWER_UPS: readonly PowerUpKind[] = ['speed', 'double', 'shield'];
 
@@ -19,8 +19,7 @@ export function rollLoot(rng: Rng): DropKind | null {
 export const newDrop = (id: number, kind: DropKind, at: Vec): Drop => ({ id, kind, x: at.x, y: at.y, hw: 6, hh: 6, age: 0 });
 
 /** Applies a drop. Returns false when it should stay on the ground, such as a heart at full health. */
-export function collect(player: Player, kind: DropKind, powers: readonly PowerId[]): boolean {
-  const stats = heroStats(powers);
+export function collect(player: Player, kind: DropKind, stats: HeroStats): boolean {
   switch (kind) {
     case 'heart':
       if (player.hp >= stats.maxHp) return false;
@@ -33,7 +32,7 @@ export function collect(player: Player, kind: DropKind, powers: readonly PowerId
       player.keys++;
       return true;
     default:
-      player.powerUp = { kind, left: POWER_UP_STEPS };
+      player.powerUps[kind] = Math.min(POWER_UP_MAX_STEPS, (player.powerUps[kind] ?? 0) + POWER_UP_STEPS);
       return true;
   }
 }

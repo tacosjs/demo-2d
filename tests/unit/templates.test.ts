@@ -31,7 +31,7 @@ const entrance = APPROACH_CELLS.left[0];
 describe('every template', () => {
   it.each(TEMPLATES.map((t) => [t.name, t] as const))('%s is well formed with all doors connected', (_, t) => {
     expect(t.rows).toHaveLength(9);
-    for (const row of t.rows) expect(row).toMatch(/^[.#MTBPRCrbG><^v/\\S]{18}$/);
+    for (const row of t.rows) expect(row).toMatch(/^[.#MTBPRCrbG><^v/\\SOK]{18}$/);
     for (const [h, v] of [[false, false], [true, false], [false, true], [true, true]]) {
       const grid = gridOf(reflect(t.rows, h, v));
       const reached = flood(entrance, (c, r) => '.MPRG'.includes(grid[r][c]));
@@ -46,6 +46,11 @@ describe('every template', () => {
       }
     }
   });
+});
+
+it('has enough variety', () => {
+  expect(TEMPLATES.length).toBeGreaterThanOrEqual(40);
+  expect(new Set(TEMPLATES.map((t) => t.name)).size).toBe(TEMPLATES.length);
 });
 
 describe('block puzzles', () => {

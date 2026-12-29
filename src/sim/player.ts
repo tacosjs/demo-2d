@@ -7,6 +7,8 @@ export const ROLL_STEPS = 17;
 const ROLL_SAFE_STEPS = 15;
 export const HURT_STEPS = 60;
 export const POWER_UP_STEPS = 600;
+/** Picking up the same kind again adds time, up to this much. */
+export const POWER_UP_MAX_STEPS = 1200;
 const BUFFER_STEPS = 7;
 
 export interface Player extends Box {
@@ -26,23 +28,24 @@ export interface Player extends Box {
   hurt: number;
   push: Vec;
   moving: boolean;
-  powerUp: { kind: PowerUpKind; left: number } | null;
+  /** Steps left for each active power-up. Different kinds work at the same time. */
+  powerUps: Partial<Record<PowerUpKind, number>>;
   /** Remembers a press made slightly too early. */
   wants: { attack: number; roll: number };
   /** Steps spent leaning on a block. */
   lean: number;
 }
 
-export function newPlayer(at: Vec, stats: HeroStats, coins: number): Player {
+export function newPlayer(at: Vec, stats: HeroStats, coins: number, hp = stats.maxHp): Player {
   return {
-    ...at, hw: 5, hh: 5, facing: 'up', hp: stats.maxHp, keys: 0, coins,
+    ...at, hw: 5, hh: 5, facing: 'up', hp: Math.min(hp, stats.maxHp), keys: 0, coins,
     swing: 0, swingHits: new Set(), swingUsed: false, roll: 0, rollDir: { x: 0, y: 1 }, rollWait: 0,
-    hurt: 0, push: { x: 0, y: 0 }, moving: false, powerUp: null, wants: { attack: 0, roll: 0 }, lean: 0,
+    hurt: 0, push: { x: 0, y: 0 }, moving: false, powerUps: {}, wants: { attack: 0, roll: 0 }, lean: 0,
   };
 }
 
 export const isInvulnerable = (p: Player): boolean =>
-  p.hurt > 0 || p.powerUp?.kind === 'shield' || p.roll > ROLL_STEPS - ROLL_SAFE_STEPS;
+  p.hurt > 0 || !!p.powerUps.shield || p.roll > ROLL_STEPS - ROLL_SAFE_STEPS;
 
 /** The area the sword covers, or null outside the active part of a swing. */
 export function swordBox(p: Player, reach: number): Box | null {
@@ -67,7 +70,10 @@ export function startActions(p: Player, attack: boolean, roll: boolean, dir: Vec
   if (p.roll) p.roll--;
   else if (p.rollWait) p.rollWait--;
   if (p.hurt) p.hurt--;
-  if (p.powerUp && --p.powerUp.left <= 0) p.powerUp = null;
+  for (const kind of Object.keys(p.powerUps) as PowerUpKind[]) {
+    p.powerUps[kind]!--;
+    if (!p.powerUps[kind]) delete p.powerUps[kind];
+  }
   if (p.roll) return null;
 
   if (p.wants.roll && !p.rollWait) {

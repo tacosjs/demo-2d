@@ -1,4 +1,6 @@
+import { POWER_IDS } from '../run/powers';
 import type { Dir } from '../sim/geometry';
+import { BOSS_KINDS, type BossKind } from '../sim/types';
 
 /**
  * Cuts the game's pictures out of the Ninja Adventure sheets in public/assets, and draws the few
@@ -10,14 +12,38 @@ type Paint = (x: CanvasRenderingContext2D) => void;
 export const assetUrl = (path: string): string => `${import.meta.env.BASE_URL}assets/${path}`;
 
 const SHEETS = {
-  jim: 'actors/jim', slime: 'actors/slime', eye: 'actors/eye', beast: 'actors/beast',
-  idle: 'actors/raccoon-idle', charge: 'actors/raccoon-charge', jump: 'actors/raccoon-jump', attack: 'actors/raccoon-attack',
-  sword: 'items/sword', key: 'items/key', coin: 'items/coin', chest: 'items/chest', heart: 'items/heart',
+  jim: 'actors/jim', keeper: 'actors/keeper',
+  slime: 'actors/slime', eye: 'actors/eye', beast: 'actors/beast', slime2: 'actors/slime2', eye2: 'actors/eye2', beast2: 'actors/beast2',
+  sword: 'items/sword', key: 'items/key', coin: 'items/coin', chest: 'items/chest',
   shield: 'items/shield', double: 'items/double', speed: 'items/speed',
   dungeon: 'tiles/dungeon', walls: 'tiles/walls', floor: 'tiles/floor', element: 'tiles/element',
-  fireball: 'fx/fireball', rock: 'fx/rock', smoke: 'fx/smoke', hearts: 'ui/hearts',
+  fireball: 'fx/fireball', rock: 'fx/rock', spikes: 'fx/spikes', smoke: 'fx/smoke', hearts: 'ui/hearts',
 } as const;
 type Sheet = keyof typeof SHEETS;
+
+/** Animations of each boss, with their frame counts. The hard version uses the same files with a 2. */
+const BOSS_FRAMES: Record<BossKind, Record<string, number>> = {
+  raccoon: { idle: 6, charge: 2, jump: 5, attack: 4 },
+  slime: { idle: 5, jump: 13 },
+  bamboo: { idle: 6, walk: 12, charge: 3, attack: 5 },
+  samurai: { idle: 6, walk: 6, chargeleft: 3, chargeright: 3, attackleft: 4, attackright: 4 },
+};
+
+/** Tile positions of a look: the corner of its wall frame, three floor tiles, and the big floor pattern. */
+interface Theme {
+  walls: [number, number];
+  floors: [number, number][];
+  rug: [number, number];
+}
+export const THEMES: readonly Theme[] = [
+  { walls: [5, 6], floors: [[12, 7], [11, 10], [14, 11]], rug: [15, 6] },
+  { walls: [0, 0], floors: [[12, 1], [11, 4], [14, 5]], rug: [15, 0] },
+  { walls: [0, 6], floors: [[1, 13], [2, 13], [1, 13]], rug: [4, 12] },
+  { walls: [5, 0], floors: [[1, 1], [2, 1], [1, 1]], rug: [4, 0] },
+  { walls: [0, 6], floors: [[12, 13], [13, 13], [12, 13]], rug: [15, 12] },
+  { walls: [5, 0], floors: [[1, 7], [2, 7], [1, 7]], rug: [4, 6] },
+];
+export const SHOP_THEME = 5;
 
 /** Column order of every character and monster sheet. */
 const VIEWS: readonly Dir[] = ['down', 'up', 'left', 'right'];
@@ -89,36 +115,66 @@ export async function loadPictures(out: Pictures): Promise<void> {
   const own = (name: string, paint: Paint, w = 16, h = 16) => out.set(name, canvasOf(w, h, paint));
 
   // Characters
-  for (const s of ['jim', 'slime', 'eye', 'beast'] as const) {
+  for (const s of ['jim', 'slime', 'eye', 'beast', 'slime2', 'eye2', 'beast2'] as const) {
     VIEWS.forEach((dir, c) => {
       for (let r = 0; r < 4; r++) out.set(`${s}-${dir}-${r}`, tile(s, c, r));
     });
   }
   VIEWS.forEach((dir, c) => out.set(`jim-swing-${dir}`, tile('jim', c, 4)));
-  strip('raccoon-idle', 'idle', 6);
-  strip('raccoon-charge', 'charge', 2);
-  strip('raccoon-jump', 'jump', 5);
-  strip('raccoon-attack', 'attack', 4);
+  for (let r = 0; r < 2; r++) out.set(`keeper-${r}`, tile('keeper', 0, r));
+  await Promise.all(BOSS_KINDS.flatMap((kind) => ['', '2'].flatMap((hard) =>
+    Object.entries(BOSS_FRAMES[kind]).map(async ([anim, frames]) => {
+      const image = await load(`bosses/${kind}${hard}-${anim}`);
+      const w = image.width / frames;
+      for (let i = 0; i < frames; i++) {
+        out.set(`${kind}${hard}-${anim}-${i}`, canvasOf(w, image.height, (x) => x.drawImage(image, -i * w, 0)));
+      }
+    }),
+  )));
+  await Promise.all([...POWER_IDS.filter((id) => id !== 'heart'), 'potion'].map(async (id) => {
+    const image = await load(`powers/${id}`);
+    out.set(`power-${id}`, trim(canvasOf(image.width, image.height, (x) => x.drawImage(image, 0, 0))));
+  }));
 
   // Items and effects
-  for (const s of ['sword', 'key', 'heart', 'shield', 'double', 'speed'] as const) out.set(s, trim(whole(s)));
+  for (const s of ['sword', 'key', 'shield', 'double', 'speed'] as const) out.set(s, trim(whole(s)));
   strip('coin', 'coin', 4);
   out.set('coin', out.get('coin-0')!);
   strip('chest', 'chest', 2);
   strip('fireball', 'fireball', 4);
   strip('rock', 'rock', 4);
   strip('smoke', 'smoke', 6);
+  // Only the tall spike of each frame: the small ones beside it would sit outside the spot that hurts.
+  for (let i = 0; i < 10; i++) out.set(`spikes-${i}`, cut('spikes', i * 54 + 1, 0, 26, 48));
+  own('swoosh', (x) => {
+    // A crescent opening to the right, for the final boss's sweep.
+    for (let py = 0; py < 44; py++) for (let px = 0; px < 44; px++) {
+      const outer = Math.hypot(px - 22, py - 22);
+      const inner = Math.hypot(px - 30, py - 22);
+      if (outer > 21.5 || inner < 20) continue;
+      x.fillStyle = outer > 19 ? '#6fb3c9' : '#f4f0ea';
+      x.fillRect(px, py, 1, 1);
+    }
+  }, 44, 44);
   out.set('heartEmpty', tile('hearts', 0, 0));
   out.set('heartHalf', tile('hearts', 2, 0));
   out.set('heartFull', tile('hearts', 4, 0));
+  const heart = trim(out.get('heartFull')!);
+  out.set('heart', heart);
+  out.set('power-heartRefill', heart);
+  // The power that adds a heart is golden, to tell it from one that only heals.
+  out.set('power-heart', editPixels(heart, (d, i) => {
+    if (d[i] > 120 && d[i + 1] < 200) [d[i], d[i + 1], d[i + 2]] = [255, 165 + d[i + 1] * 0.35, 60];
+  }));
 
   // The room itself
-  const walls = { nw: [5, 6], n: [8, 6], ne: [9, 6], w: [5, 7], e: [9, 7], sw: [5, 10], s: [8, 10], se: [9, 10] };
-  for (const [name, [c, r]] of Object.entries(walls)) out.set(`wall-${name}`, tile('walls', c, r));
-  out.set('floor0', tile('floor', 12, 7));
-  out.set('floor1', tile('floor', 11, 10));
-  out.set('floor2', tile('floor', 14, 11));
-  out.set('rug', cut('floor', 15 * 16, 6 * 16, 64, 64));
+  const frame = { nw: [0, 0], n: [3, 0], ne: [4, 0], w: [0, 1], e: [4, 1], sw: [0, 4], s: [3, 4], se: [4, 4] };
+  THEMES.forEach((theme, t) => {
+    const [wc, wr] = theme.walls;
+    for (const [name, [c, r]] of Object.entries(frame)) out.set(`wall${t}-${name}`, tile('walls', wc + c, wr + r));
+    theme.floors.forEach(([c, r], i) => out.set(`floor${t}-${i}`, tile('floor', c, r)));
+    out.set(`rug${t}`, cut('floor', theme.rug[0] * 16, theme.rug[1] * 16, 64, 64));
+  });
   out.set('doorShut', tile('element', 1, 11));
   out.set('doorLocked', tile('dungeon', 1, 0));
 

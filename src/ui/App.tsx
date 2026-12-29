@@ -27,13 +27,12 @@ export function App({ game }: { game: Game }) {
     return () => game.destroy();
   }, [game]);
 
-  const inTemple = state.screen !== 'title' && state.screen !== 'loading' && state.screen !== 'error';
   return (
     <IconContext value={game.renderer.pictures}>
       <main className="frame" style={{ '--px': `${scale}px` } as React.CSSProperties}>
-        {inTemple && <Hud state={state} />}
-        <div className="stage" ref={host} style={{ visibility: inTemple ? 'visible' : 'hidden' }} />
-        <Screens state={state} run={game.run} highlight={game.highlight} />
+        {state.play && <Hud play={state.play} device={state.device} active={state.screen === 'playing'} />}
+        <div className="stage" ref={host} style={{ visibility: state.play ? 'visible' : 'hidden' }} />
+        <Screens state={state} choose={game.choose} highlight={game.highlight} />
       </main>
     </IconContext>
   );

@@ -15,5 +15,7 @@ export interface EnemyContext {
   route(from: Vec): Vec;
   shoot(from: Vec, dir: Vec, speed: number, damage: number): Projectile;
   summon(kind: MonsterKind, at: Vec): Enemy;
+  /** Marks a spot that bursts out of the floor after a delay. */
+  hazard(at: Vec, delay: number, damage: number): void;
   emit(type: GameEventType, at: Vec): void;
 }
