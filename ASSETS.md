@@ -1,0 +1,7 @@
+# Assets
+
+Almost everything comes from the [Ninja Adventure - Asset Pack](https://pixel-boy.itch.io/ninja-adventure-asset-pack) by pixel-boy and AAA. Its README and license file release it under CC0 1.0: free for any use, including commercial, with no attribution required. The license text ships with the game in `public/assets/LICENSE.txt`.
+
+Only the files the game uses are copied to `public/assets/`. The full pack stays in `assets-src/`, which Git ignores.
+
+The pack has no mirrors, light source, lowered barriers, reset plate or portal. Those are drawn in `src/render/art.ts`, original to this project. Plates turn green by recolouring the pack's red ones.
